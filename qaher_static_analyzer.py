@@ -10,7 +10,7 @@ import argparse, collections, datetime, hashlib, html, json, math, re, struct, s
 from pathlib import Path
 
 APP_NAME = "Qaher Static Analyzer"
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 
 PACKER_SIGS = {b"UPX!":"UPX", b"MPRESS":"MPRESS", b"ASPack":"ASPack", b"FSG!":"FSG",
                b"PECompact":"PECompact", b"Themida":"Themida", b"VMProtect":"VMProtect",
@@ -42,6 +42,310 @@ STRING_RULES = [
     ("مسار System32", re.compile(r"system32", re.I)),
     ("اسم DLL أو EXE مضمن في النصوص", re.compile(r"\.(?:dll|exe|sys|ini)\b", re.I)),
 ]
+
+
+LIBRARY_EXPLANATIONS = {
+    "kernel32.dll": "مكتبة Windows الأساسية للعمليات والخيوط والذاكرة والملفات والوقت وتحميل المكتبات.",
+    "advapi32.dll": "مكتبة الريجستري والخدمات والحسابات والصلاحيات والأمان في Windows.",
+    "msvcrt.dll": "مكتبة تشغيل لغة C للنصوص والذاكرة والحسابات والدوال القياسية.",
+    "user32.dll": "مكتبة النوافذ والأزرار والقوائم ولوحة المفاتيح والفأرة ورسائل الواجهة.",
+    "gdi32.dll": "مكتبة الرسم والألوان والخطوط والصور داخل نوافذ Windows.",
+    "comctl32.dll": "مكتبة عناصر التحكم الحديثة مثل القوائم والأيقونات وأشرطة الأدوات.",
+    "comdlg32.dll": "مكتبة نوافذ فتح وحفظ الملفات والحوارات المشتركة.",
+    "shell32.dll": "مكتبة واجهة Windows shell لفتح الملفات والمجلدات وأيقونة الإشعارات.",
+    "ole32.dll": "مكتبة COM لربط مكونات Windows واستدعاء خدماتها.",
+    "oleaut32.dll": "مكتبة OLE Automation للتعامل مع مكونات COM وأنواع البيانات.",
+    "wsock32.dll": "مكتبة شبكة Windows القديمة للاتصالات عبر sockets.",
+    "ws2_32.dll": "مكتبة شبكة Windows الحديثة للاتصالات عبر sockets.",
+    "wininet.dll": "مكتبة الاتصال بالإنترنت عبر HTTP وFTP وإعدادات المتصفح والوكيل.",
+    "winhttp.dll": "مكتبة طلبات HTTP وHTTPS للبرامج.",
+    "urlmon.dll": "مكتبة تنزيل الملفات والتعامل مع الروابط في Windows.",
+    "version.dll": "مكتبة قراءة معلومات إصدار الملفات وناشرها.",
+    "winmm.dll": "مكتبة الوسائط والمؤقتات والصوت في Windows.",
+    "mpr.dll": "مكتبة الاتصال بموارد الشبكة والمجلدات المشتركة.",
+    "psapi.dll": "مكتبة معلومات العمليات والوحدات المحملة واستهلاك الذاكرة.",
+    "userenv.dll": "مكتبة ملف تعريف المستخدم ومتغيرات البيئة.",
+    "uxtheme.dll": "مكتبة مظهر وثيمات نوافذ Windows.",
+    "icmp.dll": "مكتبة رسائل ICMP مثل اختبار الوصول Ping.",
+    "mscoree.dll": "مكتبة تشغيل .NET CLR؛ ظهور اسمها في النصوص وحده لا يثبت أن التطبيق .NET.",
+    "ntdll.dll": "مكتبة نظام منخفضة المستوى يستخدمها Windows داخلياً للعمليات والذاكرة والملفات.",
+    "crypt32.dll": "مكتبة الشهادات الرقمية والتوقيع والتشفير في Windows.",
+    "bcrypt.dll": "مكتبة التشفير والبصمات الحديثة في Windows.",
+    "wintrust.dll": "مكتبة التحقق من التوقيع الرقمي للملفات.",
+    "setupapi.dll": "مكتبة تثبيت الأجهزة والتعريفات ومكونات Windows.",
+    "cfgmgr32.dll": "مكتبة إدارة الأجهزة والتعريفات.",
+    "iphlpapi.dll": "مكتبة معلومات الشبكة والعناوين والواجهات.",
+    "dnsapi.dll": "مكتبة استعلامات DNS.",
+    "netapi32.dll": "مكتبة إدارة الشبكة والحسابات والخدمات والمشاركات.",
+    "secur32.dll": "مكتبة المصادقة والأمان وبروتوكولات تسجيل الدخول.",
+    "rpcrt4.dll": "مكتبة استدعاء الإجراءات عن بعد RPC بين العمليات والخدمات.",
+}
+
+FUNCTION_EXPLANATIONS = {
+    "VirtualProtect":"تغيّر صلاحيات منطقة ذاكرة، مثل جعلها قابلة للكتابة أو التنفيذ.",
+    "VirtualAlloc":"تحجز ذاكرة داخل العملية الحالية.",
+    "VirtualAllocEx":"تحجز ذاكرة داخل عملية أخرى، وتظهر في الحقن وأدوات إدارة العمليات.",
+    "VirtualFree":"تحرر ذاكرة محجوزة داخل العملية الحالية.",
+    "VirtualFreeEx":"تحرر ذاكرة داخل عملية أخرى.",
+    "WriteProcessMemory":"تكتب بيانات أو كوداً في ذاكرة عملية أخرى.",
+    "ReadProcessMemory":"تقرأ بيانات من ذاكرة عملية أخرى.",
+    "OpenProcess":"تفتح مقبضاً لعملية أخرى للتحكم فيها أو قراءة معلوماتها.",
+    "OpenThread":"تفتح مقبضاً لخيط معين للتحكم فيه.",
+    "SuspendThread":"توقف خيطاً مؤقتاً.",
+    "ResumeThread":"تعيد تشغيل خيط كان موقوفاً.",
+    "CreateRemoteThread":"تنشئ خيطاً داخل عملية أخرى، وهي علامة حقن قوية إذا اقترنت بكتابة الذاكرة.",
+    "CreateThread":"تنشئ خيط تنفيذ جديداً داخل العملية.",
+    "TerminateProcess":"تنهي عملية بالقوة.",
+    "TerminateThread":"تنهي خيطاً بالقوة.",
+    "CreateToolhelp32Snapshot":"تأخذ لقطة من العمليات أو الخيوط أو الوحدات الشغالة.",
+    "Process32First":"تبدأ تعداد العمليات من اللقطة.",
+    "Process32FirstW":"تبدأ تعداد العمليات من اللقطة.",
+    "Process32Next":"تنتقل للعملية التالية أثناء التعداد.",
+    "Process32NextW":"تنتقل للعملية التالية أثناء التعداد.",
+    "Thread32First":"تبدأ تعداد الخيوط من اللقطة.",
+    "Thread32Next":"تنتقل للخيط التالي أثناء التعداد.",
+    "GetCurrentProcessId":"ترجع رقم العملية الحالية.",
+    "GetCurrentThreadId":"ترجع رقم الخيط الحالي.",
+    "GetCurrentProcess":"ترجع مقبض العملية الحالية.",
+    "GetCurrentThread":"ترجع مقبض الخيط الحالي.",
+    "GetModuleHandleA":"ترجع مقبض مكتبة أو ملف محمل في العملية.",
+    "GetModuleHandleW":"ترجع مقبض مكتبة أو ملف محمل في العملية.",
+    "GetModuleFileNameA":"ترجع مسار الملف أو المكتبة المحملة.",
+    "GetModuleFileNameW":"ترجع مسار الملف أو المكتبة المحملة.",
+    "LoadLibraryA":"تحمّل مكتبة DLL وقت التشغيل.",
+    "LoadLibraryW":"تحمّل مكتبة DLL وقت التشغيل.",
+    "LoadLibraryExW":"تحمّل مكتبة DLL بخيارات إضافية وقت التشغيل.",
+    "GetProcAddress":"تجيب عنوان دالة داخل مكتبة محملة لاستدعائها ديناميكياً.",
+    "FreeLibrary":"تفرّغ مكتبة محملة من الذاكرة.",
+    "CreateFileA":"تفتح ملفاً أو جهازاً أو تنشئ ملفاً جديداً.",
+    "CreateFileW":"تفتح ملفاً أو جهازاً أو تنشئ ملفاً جديداً.",
+    "ReadFile":"تقرأ بيانات من ملف أو جهاز.",
+    "WriteFile":"تكتب بيانات في ملف أو جهاز.",
+    "CopyFileA":"تنسخ ملفاً إلى مسار آخر.",
+    "CopyFileW":"تنسخ ملفاً إلى مسار آخر.",
+    "MoveFileW":"تنقل ملفاً أو تعيد تسميته.",
+    "DeleteFileW":"تحذف ملفاً.",
+    "CreateDirectoryW":"تنشئ مجلداً.",
+    "RemoveDirectoryW":"تحذف مجلداً فارغاً.",
+    "GetSystemDirectoryA":"ترجع مسار مجلد نظام Windows.",
+    "GetSystemDirectoryW":"ترجع مسار مجلد نظام Windows.",
+    "GetWindowsDirectoryW":"ترجع مسار مجلد Windows.",
+    "GetTempPathW":"ترجع مسار مجلد الملفات المؤقتة.",
+    "GetTempFileNameW":"تنشئ اسم ملف مؤقت فريداً.",
+    "FindFirstFileW":"تبدأ البحث عن ملفات مطابقة لنمط.",
+    "FindNextFileW":"تكمل البحث عن الملف التالي.",
+    "FindClose":"تقفل مقبض بحث الملفات.",
+    "GetFileAttributesW":"تقرأ خصائص ملف مثل مخفي أو للقراءة فقط.",
+    "SetFileAttributesW":"تغيّر خصائص ملف.",
+    "GetFileSize":"ترجع حجم ملف مفتوح.",
+    "CreateProcessA":"تنشئ عملية أو تشغّل برنامجاً جديداً.",
+    "CreateProcessW":"تنشئ عملية أو تشغّل برنامجاً جديداً.",
+    "ShellExecuteA":"تفتح ملفاً أو برنامجاً أو رابطاً عبر Windows shell.",
+    "ShellExecuteW":"تفتح ملفاً أو برنامجاً أو رابطاً عبر Windows shell.",
+    "ShellExecuteExW":"تفتح ملفاً أو برنامجاً بخيارات موسعة عبر Windows shell.",
+    "WinExec":"تشغّل برنامجاً، وهي دالة قديمة.",
+    "WaitForSingleObject":"تنتظر انتهاء عملية أو خيط أو حدث.",
+    "GetExitCodeProcess":"تقرأ رمز خروج عملية انتهت.",
+    "CloseHandle":"تقفل مقبض ملف أو عملية أو خيط بعد الانتهاء منه.",
+    "Sleep":"توقف الخيط الحالي مؤقتاً لمدة محددة.",
+    "GetTickCount":"ترجع الوقت المنقضي منذ تشغيل Windows بالملي ثانية.",
+    "QueryPerformanceCounter":"تقرأ عداداً دقيقاً لقياس الزمن.",
+    "QueryPerformanceFrequency":"ترجع تردد عداد قياس الزمن الدقيق.",
+    "IsDebuggerPresent":"تتحقق هل العملية تعمل تحت مصحح أخطاء Debugger.",
+    "OutputDebugStringW":"ترسل رسالة تصحيح للمصحح.",
+    "RegOpenKeyExA":"تفتح مفتاحاً في الريجستري.",
+    "RegOpenKeyExW":"تفتح مفتاحاً في الريجستري.",
+    "RegCreateKeyExA":"تنشئ مفتاح ريجستري أو تفتحه إن وجد.",
+    "RegCreateKeyExW":"تنشئ مفتاح ريجستري أو تفتحه إن وجد.",
+    "RegSetValueExA":"تكتب قيمة داخل مفتاح ريجستري أو تعدلها.",
+    "RegSetValueExW":"تكتب قيمة داخل مفتاح ريجستري أو تعدلها.",
+    "RegQueryValueExW":"تقرأ قيمة من الريجستري.",
+    "RegDeleteValueW":"تحذف قيمة من الريجستري.",
+    "RegDeleteKeyW":"تحذف مفتاحاً من الريجستري.",
+    "RegEnumKeyExW":"تعدد مفاتيح الريجستري الفرعية.",
+    "RegEnumValueW":"تعدد قيم مفتاح ريجستري.",
+    "RegCloseKey":"تقفل مقبض مفتاح ريجستري.",
+    "RegConnectRegistryW":"تتصل بريجستري جهاز آخر على الشبكة.",
+    "OpenSCManagerA":"تفتح مدير خدمات Windows للتحكم في الخدمات.",
+    "OpenSCManagerW":"تفتح مدير خدمات Windows للتحكم في الخدمات.",
+    "CreateServiceA":"تنشئ خدمة Windows جديدة.",
+    "CreateServiceW":"تنشئ خدمة Windows جديدة.",
+    "StartServiceA":"تبدأ تشغيل خدمة Windows.",
+    "StartServiceW":"تبدأ تشغيل خدمة Windows.",
+    "CloseServiceHandle":"تقفل مقبض خدمة أو مدير خدمات.",
+    "LockServiceDatabase":"تقفل قاعدة بيانات الخدمات أثناء تعديلها.",
+    "UnlockServiceDatabase":"تفتح قفل قاعدة بيانات الخدمات.",
+    "AdjustTokenPrivileges":"تفعّل أو تعطل صلاحيات خاصة في رمز وصول العملية.",
+    "OpenProcessToken":"تفتح رمز صلاحيات عملية.",
+    "OpenThreadToken":"تفتح رمز صلاحيات خيط.",
+    "LookupPrivilegeValueW":"تبحث عن معرف صلاحية Windows باسمها.",
+    "DuplicateTokenEx":"تنسخ رمز صلاحيات لاستخدامه بهوية أو مستوى آخر.",
+    "CreateProcessAsUserW":"تشغّل عملية بهوية مستخدم محدد.",
+    "CreateProcessWithLogonW":"تشغّل عملية ببيانات دخول مستخدم.",
+    "LogonUserW":"تتحقق من دخول مستخدم وتنشئ رمز صلاحياته.",
+    "GetUserNameW":"ترجع اسم المستخدم الحالي.",
+    "GetComputerNameW":"ترجع اسم الجهاز.",
+    "GetAsyncKeyState":"تتحقق من حالة مفتاح لوحة مفاتيح لحظياً؛ تظهر في الاختصارات ومسجلات المفاتيح.",
+    "GetKeyboardState":"تقرأ حالة كل مفاتيح لوحة المفاتيح.",
+    "SetKeyboardState":"تغيّر حالة مفاتيح لوحة المفاتيح برمجياً.",
+    "GetKeyState":"تقرأ حالة مفتاح معين مثل Caps Lock.",
+    "GetForegroundWindow":"ترجع النافذة النشطة حالياً في المقدمة.",
+    "GetWindowTextA":"تقرأ عنوان نافذة أو نص عنصر تحكم.",
+    "GetWindowTextW":"تقرأ عنوان نافذة أو نص عنصر تحكم.",
+    "SetWindowsHookEx":"تركّب خطافاً لمراقبة رسائل أو مفاتيح أو أحداث Windows.",
+    "RegisterHotKey":"تسجل اختصار لوحة مفاتيح عاماً للتطبيق.",
+    "UnregisterHotKey":"تلغي اختصار لوحة مفاتيح عاماً.",
+    "keybd_event":"تحاكي ضغط مفتاح أو تحريره.",
+    "mouse_event":"تحاكي حركة الفأرة أو نقرها.",
+    "SendInput":"ترسل إدخال لوحة مفاتيح أو فأرة محاكى.",
+    "BlockInput":"تمنع إدخال لوحة المفاتيح والفأرة مؤقتاً.",
+    "GetClipboardData":"تقرأ بيانات من الحافظة.",
+    "SetClipboardData":"تكتب بيانات في الحافظة.",
+    "OpenClipboard":"تفتح الحافظة للقراءة أو الكتابة.",
+    "CloseClipboard":"تقفل الحافظة بعد استخدامها.",
+    "EmptyClipboard":"تفرّغ الحافظة.",
+    "WSAStartup":"تهيئ مكتبة شبكة Windows sockets.",
+    "socket":"تنشئ مقبس اتصال شبكي.",
+    "connect":"تتصل بخادم عبر الشبكة.",
+    "send":"ترسل بيانات عبر اتصال شبكي.",
+    "recv":"تستقبل بيانات عبر اتصال شبكي.",
+    "InternetOpenA":"تهيئ اتصال WinINet بالإنترنت.",
+    "InternetOpenW":"تهيئ اتصال WinINet بالإنترنت.",
+    "InternetConnectW":"تتصل بخادم HTTP أو FTP عبر WinINet.",
+    "HttpOpenRequestW":"تنشئ طلب HTTP.",
+    "HttpSendRequestW":"ترسل طلب HTTP إلى الخادم.",
+    "InternetReadFile":"تقرأ بيانات من اتصال إنترنت.",
+    "InternetCloseHandle":"تقفل مقبض اتصال إنترنت.",
+    "InternetOpenUrlW":"تفتح رابطاً مباشرة عبر WinINet.",
+    "URLDownloadToFileA":"تنزّل ملفاً من رابط وتحفظه على القرص.",
+    "URLDownloadToFileW":"تنزّل ملفاً من رابط وتحفظه على القرص.",
+    "FindResourceA":"تبحث عن مورد مضمن داخل الملف مثل أيقونة أو صورة أو نص.",
+    "FindResourceW":"تبحث عن مورد مضمن داخل الملف مثل أيقونة أو صورة أو نص.",
+    "LoadResource":"تحمّل مورداً مضمناً إلى الذاكرة.",
+    "LockResource":"ترجع مؤشراً لبيانات مورد مضمن محمل.",
+    "SizeofResource":"ترجع حجم مورد مضمن.",
+    "CreateMutexA":"تنشئ Mutex لمنع تشغيل نسخ متعددة أو لتنسيق العمليات.",
+    "CreateMutexW":"تنشئ Mutex لمنع تشغيل نسخ متعددة أو لتنسيق العمليات.",
+    "OpenMutexA":"تفتح Mutex موجوداً للتحقق من نسخة أخرى.",
+    "OpenMutexW":"تفتح Mutex موجوداً للتحقق من نسخة أخرى.",
+    "CryptEncrypt":"تشفّر بيانات بواجهة تشفير Windows القديمة.",
+    "CryptDecrypt":"تفك تشفير بيانات بواجهة تشفير Windows القديمة.",
+    "BCryptEncrypt":"تشفّر بيانات بواجهة BCrypt الحديثة.",
+    "BCryptDecrypt":"تفك تشفير بيانات بواجهة BCrypt الحديثة.",
+    "toupper":"تحول حرفاً إلى حرف كبير.",
+    "strlen":"تحسب طول نص.",
+    "strrchr":"تبحث عن آخر ظهور لحرف داخل نص.",
+    "strcat":"تلصق نصاً بنهاية نص آخر.",
+    "strncat":"تلصق عدداً محدوداً من حروف نص بنهاية نص آخر.",
+    "strstr":"تبحث عن نص داخل نص آخر.",
+    "memcpy":"تنسخ بيانات من الذاكرة إلى مكان آخر.",
+    "memset":"تملأ منطقة ذاكرة بقيمة واحدة.",
+    "memcmp":"تقارن منطقتي ذاكرة.",
+    "malloc":"تحجز ذاكرة ديناميكية.",
+    "free":"تحرر ذاكرة محجوزة بـmalloc.",
+    "_initterm":"دالة داخلية لتهيئة مكتبة تشغيل C.",
+    "_adjust_fdiv":"دالة توافق داخلية قديمة لحسابات الفاصلة العائمة في مكتبة C.",
+    "installer":"دالة تصدير اسمها المثبّت؛ غالباً نقطة بدء تثبيت المكون أو الفيروس.",
+}
+
+WSOCK_ORDINALS = {
+    1:"accept: قبول اتصال شبكي وارد.", 2:"bind: ربط مقبس بعنوان ومنفذ.",
+    3:"closesocket: إغلاق مقبس شبكي.", 4:"connect: الاتصال بخادم عبر الشبكة.",
+    9:"htons: تحويل رقم منفذ لترتيب بايتات الشبكة.", 10:"inet_addr: تحويل عنوان IP نصي لرقم.",
+    11:"inet_ntoa: تحويل عنوان IP رقمي لنص.", 13:"listen: انتظار اتصالات شبكية واردة.",
+    15:"ntohs: تحويل رقم من ترتيب بايتات الشبكة.", 16:"recv: استقبال بيانات شبكية.",
+    17:"recvfrom: استقبال بيانات مع عنوان المرسل.", 18:"select: مراقبة مقبس لمعرفة جاهزيته.",
+    19:"send: إرسال بيانات شبكية.", 20:"sendto: إرسال بيانات لعنوان محدد.",
+    21:"setsockopt: ضبط خيارات مقبس شبكي.", 23:"socket: إنشاء مقبس اتصال شبكي.",
+    52:"gethostbyname: البحث عن عنوان جهاز باسمه.", 57:"gethostname: قراءة اسم الجهاز على الشبكة.",
+    111:"WSAGetLastError: قراءة آخر خطأ شبكي.", 115:"WSAStartup: تهيئة مكتبة شبكة Windows.",
+    116:"WSACleanup: إنهاء استخدام مكتبة شبكة Windows.",
+}
+
+def library_explanation(name):
+    if not name:
+        return "مكتبة غير معروفة الاسم في جدول الاستيراد."
+    return LIBRARY_EXPLANATIONS.get(name.lower(), "مكتبة يعتمد عليها الملف؛ عملها الدقيق يظهر من دوالها المستوردة وسياق النصوص.")
+
+def function_explanation(name, dll=None, ordinal=None):
+    if ordinal is not None:
+        if (dll or "").lower() == "wsock32.dll" and ordinal in WSOCK_ORDINALS:
+            return WSOCK_ORDINALS[ordinal]
+        return "دالة مستوردة برقمها فقط دون اسم ظاهر؛ معرفة عملها تحتاج جدول أرقام المكتبة أو تحليل الكود في Ghidra."
+    if not name:
+        return "دالة بلا اسم ظاهر؛ تحتاج تحليل الكود لمعرفة عملها."
+    if name in FUNCTION_EXPLANATIONS:
+        return FUNCTION_EXPLANATIONS[name]
+    low = name.lower()
+    rules = [
+        (("window","dialog","menu","cursor","icon","messagebox","paint","draw","textout"), "دالة واجهة Windows للنوافذ أو الرسم أو النصوص."),
+        (("file","directory","path","drive","volume"), "دالة تعامل مع الملفات أو المجلدات أو الأقراص."),
+        (("process","thread"), "دالة تعامل مع العمليات أو الخيوط."),
+        (("registry","reg"), "دالة تعامل مع ريجستري Windows."),
+        (("service",), "دالة تعامل مع خدمات Windows."),
+        (("socket","internet","http","ftp","url","wsa"), "دالة اتصال شبكي أو إنترنت."),
+        (("crypt","cert","security","token","acl","sid"), "دالة أمان أو شهادات أو صلاحيات أو تشفير."),
+        (("heap","memory","virtual","globalalloc"), "دالة إدارة ذاكرة."),
+        (("time","date","tick","performance"), "دالة وقت أو قياس زمن."),
+        (("string","char","lstr","wsprintf"), "دالة معالجة نصوص أو حروف."),
+        (("resource","icon","bitmap","image"), "دالة موارد أو صور أو أيقونات مضمنة."),
+        (("clipboard",), "دالة تعامل مع الحافظة."),
+        (("keyboard","key","hotkey"), "دالة لوحة مفاتيح أو اختصارات."),
+        (("mouse","cursorpos"), "دالة فأرة أو موضع مؤشر."),
+        (("environment","profile"), "دالة متغيرات بيئة أو ملفات إعدادات."),
+        (("locale","language","codepage","cpinfo"), "دالة لغة أو ترميز أو إعدادات محلية."),
+        (("console",), "دالة نافذة أوامر Console."),
+        (("event","mutex","semaphore","criticalsection","interlocked"), "دالة تنسيق ومزامنة بين الخيوط والعمليات."),
+        (("ole","co","com"), "دالة مكونات COM/OLE في Windows."),
+        (("shell","folder","recycle"), "دالة واجهة Windows shell أو المجلدات."),
+        (("shutdown","exitwindows","power"), "دالة إيقاف تشغيل أو طاقة أو إنهاء جلسة."),
+    ]
+    for keys, text in rules:
+        if any(k in low for k in keys):
+            return text
+    return "دالة نظام أو مكتبة؛ عملها الدقيق يحتاج سياق استدعائها في الكود أو توثيقها الرسمي."
+
+def string_explanation(value):
+    v = value.strip()
+    low = v.lower()
+    base = re.split(r"[\\/]", low)[-1]
+    if base in LIBRARY_EXPLANATIONS:
+        return f"مكتبة {base}: " + LIBRARY_EXPLANATIONS[base]
+    if "winlogon" in low or "ginadll" in low or "msgina" in low:
+        return "مؤشر Winlogon/GINA: يرتبط بواجهة تسجيل دخول Windows وقد يستخدم للثبات أو اعتراض بيانات الدخول."
+    if "appinit_dlls" in low:
+        return "قيمة AppInit_DLLs في الريجستري: تحمّل DLL داخل عمليات كثيرة، وتستخدم للثبات إذا كتبها برنامج خبيث."
+    if r"currentversion\run" in low:
+        return "مفتاح Run في الريجستري: يشغّل برنامجاً تلقائياً عند دخول المستخدم."
+    if base in {"outlook.exe","thebat.exe","msimn.exe","thunderbird.exe"}:
+        return "اسم برنامج بريد؛ ظهوره في ملف خبيث يرجح استهداف البريد أو اعتراض رسائله."
+    if base.endswith(".ini"):
+        return "اسم ملف إعدادات INI يقرأ منه البرنامج خيارات أو بيانات تشغيل."
+    if base.endswith(".sys"):
+        return "اسم ملف تعريف Driver يعمل عادة بصلاحيات نظام عالية."
+    if base.endswith(".dll"):
+        return "اسم مكتبة DLL قد يحمّلها البرنامج أو ينسخها أو يبحث عنها وقت التشغيل."
+    if base.endswith(".exe"):
+        return "اسم برنامج تنفيذي قد يشغّله الملف أو يبحث عنه أو يستهدفه."
+    if "ocsp" in low:
+        return "رابط OCSP من شهادة التوقيع الرقمي للتحقق أن الشهادة لم تُلغَ."
+    if ".crl" in low or "/crl" in low:
+        return "رابط CRL من شهادة التوقيع الرقمي لقائمة الشهادات الملغية."
+    if "globalsign" in low:
+        return "رابط جهة إصدار شهادة التوقيع الرقمي GlobalSign، وغالباً جزء من بيانات الشهادة لا اتصال خبيث."
+    if "sordum.org" in low:
+        return "نطاق ناشر Windows Update Blocker، ويدل على هوية الناشر المعلنة في الملف."
+    if "adobe" in low or "xmpmeta" in low or "photoshop" in low:
+        return "بيانات XMP وصفية داخل صورة أو أيقونة مضمنة صُنعت ببرنامج Adobe، وليست خادم تحكم."
+    if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", v):
+        return "رقم إصدار أو ثابت عنوان شبكي عام؛ معناه يحدد من سياقه، ووجوده وحده ليس اتصالاً."
+    if "system32" in low:
+        return "مسار مجلد نظام Windows؛ الكتابة فيه تحتاج غالباً صلاحيات مدير وتستحق التدقيق."
+    if any(x in low for x in ("cmd.exe","command.com","powershell","rundll32","regsvr32")):
+        return "أمر أو أداة نظام قد تستخدم لتشغيل كود أو DLL أو أوامر إضافية."
+    if low.startswith(("http://","https://","www.")):
+        return "رابط شبكي مضمن؛ قد يكون موقع ناشر أو تحديث أو شهادة، وقد يكون خادم تحكم إذا كان مجهولاً واقترن بسلوك خبيث."
+    return "نص مهم بحسب قواعد الفحص؛ معناه يحدد من سياقه داخل الكود."
 
 def ar_display(text):
     """Shape Arabic correctly for Tkinter, which has no native RTL text shaping."""
@@ -154,7 +458,9 @@ def analyze_bytes(name, data):
                         foff = rva2off(val & 0x7fffffff)
                         funcs.append({"hint": u16(foff) if foff is not None else None,
                                       "name": cstr(foff+2) if foff is not None else None})
-            result.append({"dll": dll, "function_count": len(funcs), "functions": funcs,
+            for f in funcs:
+                f["explanation"] = function_explanation(f.get("name"), dll, f.get("ordinal"))
+            result.append({"dll": dll, "explanation": library_explanation(dll), "function_count": len(funcs), "functions": funcs,
                            "timestamp": tds, "forwarder_chain": fwd,
                            "original_first_thunk": hex(oft), "first_thunk": hex(ft)})
         return result
@@ -176,7 +482,8 @@ def analyze_bytes(name, data):
         if foff is not None:
             for i in range(nfunc):
                 frva = u32(foff + i*4)
-                item = {"ordinal": base+i, "name": names.get(i), "rva": hex(frva)}
+                item = {"ordinal": base+i, "name": names.get(i), "rva": hex(frva),
+                        "explanation": function_explanation(names.get(i)) if names.get(i) else "دالة مصدرة برقمها فقط؛ عملها يحتاج تحليل الكود."}
                 if erva <= frva < erva + dirs["export"]["size"]:
                     item["forwarder"] = cstr(rva2off(frva))
                 exports.append(item)
@@ -193,7 +500,7 @@ def analyze_bytes(name, data):
     for s in all_strings:
         tags = [label for label, pat in STRING_RULES if pat.search(s["value"])]
         if tags:
-            interesting.append({**s, "tags": tags})
+            interesting.append({**s, "tags": tags, "explanation": string_explanation(s["value"])})
 
     embedded = []
     for m in re.finditer(rb"MZ", data):
@@ -288,7 +595,9 @@ def html_report(results):
     for r in results:
         imp_rows = "".join(
             f"<tr><td dir='ltr'>{esc(i['dll'])}</td><td>{i['function_count']}</td>"
-            f"<td dir='ltr' class='mono'>{esc(', '.join((f.get('name') or 'ordinal '+str(f.get('ordinal'))) for f in i['functions']))}</td></tr>"
+            f"<td><b>{esc(i.get('explanation',''))}</b><ul>" + "".join(
+                f"<li><span dir='ltr' class='mono'>{esc(f.get('name') or 'ordinal '+str(f.get('ordinal')))}</span>: {esc(f.get('explanation',''))}</li>"
+                for f in i['functions']) + "</ul></td></tr>"
             for i in r["imports"]) or "<tr><td colspan='3'>لا imports مباشرة</td></tr>"
         exp_rows = "".join(
             f"<tr><td>{e['ordinal']}</td><td dir='ltr' class='mono'>{esc(e.get('name') or e.get('forwarder') or '')}</td><td dir='ltr'>{esc(e['rva'])}</td></tr>"
@@ -303,7 +612,7 @@ def html_report(results):
             for c in r["capabilities"]) or "<li>لا قدرات واضحة من القواعد الأولية</li>"
         str_items = "".join(
             f"<li><span dir='ltr' class='mono'>{esc(s['offset'])}</span> — <span dir='ltr' class='mono'>{esc(s['value'])}</span>"
-            f"<br><small>{esc('، '.join(s['tags']))}</small></li>"
+            f"<br><small>{esc(s.get('explanation',''))}</small></li>"
             for s in r["interesting_strings"][:120]) or "<li>لا نصوص مهمة بحسب القواعد</li>"
         cards.append(f"""
         <section class='card'>
@@ -379,12 +688,14 @@ def run_gui():
     def render():
         set_text("summary", "\n\n".join(summary_text(r) for r in results))
         set_text("imports", "\n\n".join(
-            r["file"] + "\n" + "\n".join(
-                f"{i['dll']} ({i['function_count']}): " +
-                ", ".join((f.get("name") or "ordinal "+str(f.get("ordinal"))) for f in i["functions"])
+            r["file"] + "\n" + "\n\n".join(
+                f"{i['dll']} ({i['function_count']}) — {i.get('explanation','')}\n" +
+                "\n".join(
+                    f"  - {f.get('name') or 'ordinal '+str(f.get('ordinal'))}: {f.get('explanation','')}"
+                    for f in i["functions"])
                 for i in r["imports"]) for r in results))
         set_text("exports", "\n\n".join(
-            r["file"] + "\n" + ("\n".join(f"{e['ordinal']}: {e.get('name') or e.get('forwarder') or ''} @ {e['rva']}" for e in r["exports"]) or "No exports")
+            r["file"] + "\n" + ("\n".join(f"{e['ordinal']}: {e.get('name') or e.get('forwarder') or ''} @ {e['rva']} — {e.get('explanation','')}" for e in r["exports"]) or "No exports")
             for r in results))
         set_text("sections", "\n\n".join(
             r["file"] + "\n" + "\n".join(
@@ -393,7 +704,7 @@ def run_gui():
                 for s in r["sections"]) for r in results))
         set_text("strings", "\n\n".join(
             r["file"] + f"  ASCII={r['strings']['ascii_count']} UTF16={r['strings']['utf16le_count']}\n" +
-            "\n".join(f"{s['offset']}  {s['value']}  [{', '.join(s['tags'])}]" for s in r["interesting_strings"])
+            "\n".join(f"{s['offset']}  {s['value']}  [{s.get('explanation','')}]" for s in r["interesting_strings"])
             for r in results))
         set_text("capabilities", "\n\n".join(
             r["file"] + "\n" + "\n".join(
