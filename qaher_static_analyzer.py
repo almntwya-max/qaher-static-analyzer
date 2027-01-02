@@ -6,11 +6,11 @@ Detect It Easy + capa + FLOSS + PE-bear + جزء من فحص Ghidra الأولي
 لا تُشغّل العينة أبداً؛ تقرأ البايتات فقط.
 تعتمد على مكتبة Python القياسية فقط.
 """
-import argparse, collections, datetime, hashlib, html, json, math, re, struct, sys
+import argparse, collections, datetime, hashlib, html, json, math, os, re, shutil, struct, subprocess, sys, tempfile, urllib.request, zipfile
 from pathlib import Path
 
 APP_NAME = "Qaher Static Analyzer"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 PACKER_SIGS = {b"UPX!":"UPX", b"MPRESS":"MPRESS", b"ASPack":"ASPack", b"FSG!":"FSG",
                b"PECompact":"PECompact", b"Themida":"Themida", b"VMProtect":"VMProtect",
@@ -584,6 +584,68 @@ def analyze_bytes(name, data):
         "safety_note": "Static analysis only: the sample was read as bytes and was not executed.",
     }
 
+
+UPX_VERSION = "5.3.1"
+UPX_WINDOWS_URL = "https://github.com/upx/upx/releases/download/v5.3.1/upx-5.3.1-win64.zip"
+UPX_WINDOWS_SHA256 = "9ff51d1646153b33e8c595b02a4f042fe76be6e7f0abcb752918373ac1f9af04"
+
+def is_upx_packed(result):
+    return "UPX" in result.get("packer_signature_hits", []) or any(
+        name.lower().startswith("upx") for name in result.get("section_name_hints", []))
+
+def find_upx():
+    bundled = Path(getattr(sys, "_MEIPASS", "")) / ("upx.exe" if os.name == "nt" else "upx")
+    if bundled.is_file():
+        return str(bundled)
+    found = shutil.which("upx")
+    if found:
+        return found
+    if os.name == "nt":
+        cache = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "QaherStaticAnalyzer" / f"upx-{UPX_VERSION}" / "upx.exe"
+        if cache.is_file():
+            return str(cache)
+    return None
+
+def download_upx_windows():
+    """Download official UPX once, verify its SHA-256, and cache only upx.exe."""
+    if os.name != "nt":
+        raise RuntimeError("تنزيل UPX التلقائي متاح لنسخة Windows؛ ثبّت upx من مدير حزم نظامك.")
+    cache_dir = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "QaherStaticAnalyzer" / f"upx-{UPX_VERSION}"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    archive = cache_dir / "upx-win64.zip"
+    with urllib.request.urlopen(UPX_WINDOWS_URL, timeout=60) as response:
+        archive.write_bytes(response.read())
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != UPX_WINDOWS_SHA256:
+        archive.unlink(missing_ok=True)
+        raise RuntimeError("بصمة حزمة UPX المنزلة لا تطابق البصمة الرسمية؛ أُلغي الاستخدام.")
+    with zipfile.ZipFile(archive) as zf:
+        member = next((n for n in zf.namelist() if n.lower().endswith("/upx.exe") or n.lower() == "upx.exe"), None)
+        if not member:
+            raise RuntimeError("لم أجد upx.exe داخل الحزمة الرسمية.")
+        target = cache_dir / "upx.exe"
+        target.write_bytes(zf.read(member))
+    archive.unlink(missing_ok=True)
+    return str(target)
+
+def unpack_upx_file(path, upx_path=None):
+    """Unpack a copy with UPX. The sample itself is never executed or modified."""
+    source = Path(path)
+    upx = upx_path or find_upx()
+    if not upx:
+        raise RuntimeError("UPX غير موجود. في Windows ستعرض الأداة تنزيله الرسمي مرة واحدة عند الحاجة.")
+    out_dir = Path(tempfile.gettempdir()) / "QaherStaticAnalyzer-unpacked"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output = out_dir / (source.stem + ".unpacked" + source.suffix)
+    if output.exists():
+        output.unlink()
+    proc = subprocess.run([upx, "-d", "-o", str(output), str(source)],
+                          capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0 or not output.is_file():
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise RuntimeError("فشل فك ضغط UPX" + (": " + detail[-1] if detail else "."))
+    return output
+
 def analyze_file(path):
     p = Path(path)
     return analyze_bytes(p.name, p.read_bytes())
@@ -671,6 +733,7 @@ def run_gui():
     from tkinter import filedialog, messagebox, ttk
     root = tk.Tk(); root.title(f"{APP_NAME} {VERSION}"); root.geometry("1180x760")
     results = []
+    result_paths = []
     top = ttk.Frame(root, padding=10); top.pack(fill="x")
     ttk.Label(top, text=ar_display("Qaher Static Analyzer — تحليل ثابت دون تشغيل العينة"), font=("Tahoma", 14, "bold")).pack(side="left")
     notebook = ttk.Notebook(root); notebook.pack(fill="both", expand=True, padx=10, pady=10)
@@ -714,11 +777,40 @@ def run_gui():
         paths = filedialog.askopenfilenames(title=ar_display("اختر ملفات PE للتحليل الثابت"),
                                             filetypes=[("PE files","*.exe *.dll *.sys"),("All files","*.*")])
         if not paths: return
-        results.clear(); errors = []
+        results.clear(); result_paths.clear(); errors = []
         for p in paths:
-            try: results.append(analyze_file(p))
+            try:
+                results.append(analyze_file(p)); result_paths.append(p)
             except Exception as e: errors.append(f"{Path(p).name}: {e}")
         render(); status.set(ar_display(f"تم تحليل {len(results)} ملفاً ثابتاً دون تشغيلها." + (" أخطاء: " + " | ".join(errors) if errors else "")))
+
+    def unpack_upx():
+        packed = [(path, result) for path, result in zip(result_paths, results) if is_upx_packed(result)]
+        if not packed:
+            messagebox.showinfo(APP_NAME, ar_display("لا يوجد ملف مضغوط بـUPX بين الملفات المحللة. إذا كان الملف مشفراً أو مضغوطاً بأداة أخرى، فلا يمكن فكه تلقائياً دون معرفة الخوارزمية والمفتاح أو تحليل كود فك التشفير."))
+            return
+        upx = find_upx()
+        if not upx:
+            if os.name != "nt":
+                messagebox.showwarning(APP_NAME, ar_display("UPX غير مثبت على هذا النظام."))
+                return
+            approved = messagebox.askyesno(APP_NAME, ar_display("UPX غير موجود. هل أنزّل النسخة الرسمية 5.3.1 من GitHub مرة واحدة؟ حجم الحزمة نحو 693 كيلوبايت، وستتحقق الأداة من بصمتها قبل استخدامها."))
+            if not approved:
+                return
+            try:
+                status.set(ar_display("جارٍ تنزيل UPX الرسمي والتحقق من بصمته...")); root.update_idletasks()
+                upx = download_upx_windows()
+            except Exception as e:
+                messagebox.showerror(APP_NAME, ar_display(str(e))); return
+        added = 0; errors = []
+        for path, _result in packed:
+            try:
+                unpacked = unpack_upx_file(path, upx)
+                results.append(analyze_file(unpacked)); result_paths.append(str(unpacked)); added += 1
+            except Exception as e:
+                errors.append(f"{Path(path).name}: {e}")
+        render()
+        status.set(ar_display(f"تم فك ضغط {added} ملف UPX على نسخة مؤقتة وتحليلها دون تشغيل العينة." + (" أخطاء: " + " | ".join(errors) if errors else "")))
     def export(kind):
         if not results:
             messagebox.showwarning(APP_NAME, ar_display("حلّل ملفاً أولاً.")); return
@@ -729,6 +821,7 @@ def run_gui():
         Path(path).write_text(content, encoding="utf-8")
         status.set(ar_display("تم حفظ التقرير: ") + path)
     ttk.Button(top, text=ar_display("فتح ملفات PE"), command=open_files).pack(side="right", padx=4)
+    ttk.Button(top, text=ar_display("فك ضغط UPX"), command=unpack_upx).pack(side="right", padx=4)
     ttk.Button(top, text=ar_display("تصدير HTML"), command=lambda: export("html")).pack(side="right", padx=4)
     ttk.Button(top, text=ar_display("تصدير JSON"), command=lambda: export("json")).pack(side="right", padx=4)
     root.mainloop()
@@ -739,10 +832,15 @@ def main(argv=None):
     parser.add_argument("--json", dest="json_out", help="Write JSON report")
     parser.add_argument("--html", dest="html_out", help="Write HTML report")
     parser.add_argument("--gui", action="store_true", help="Open graphical interface")
+    parser.add_argument("--unpack-upx", action="store_true", help="Also unpack UPX-packed copies and analyze them")
     args = parser.parse_args(argv)
     if args.gui or not args.files:
         run_gui(); return 0
     results = [analyze_file(p) for p in args.files]
+    if args.unpack_upx:
+        for path, result in list(zip(args.files, results)):
+            if is_upx_packed(result):
+                results.append(analyze_file(unpack_upx_file(path)))
     for r in results:
         print(summary_text(r)); print()
     if args.json_out:
